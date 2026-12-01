@@ -239,16 +239,24 @@ def ingest_pdf(
     chunk_size/overlap are parameters (not read from settings here) so the
     evaluation scripts in Phase 5 can try different values.
     """
-    # Refuse the exact same file twice (checked before the slow embedding step).
-    content_hash = hashlib.sha256(data).hexdigest()
+    pages = extract_pages(data)
+
+    # Refuse a document whose TEXT is already uploaded (checked before the slow
+    # embedding step). Hashing the text, not the file bytes: re-exporting the
+    # same PDF changes its bytes (e.g. a new creation date) but not its text,
+    # and it would still put every chunk into search results twice.
+    content_hash = hashlib.sha256(
+        "\f".join(p.text for p in pages).encode("utf-8")  # \f = page break
+    ).hexdigest()
     existing = conn.execute(
         "SELECT filename FROM documents WHERE user_id = %s AND content_hash = %s",
         (user_id, content_hash),
     ).fetchone()
     if existing:
-        raise DuplicateDocument(f"This file has already been uploaded as {existing['filename']}.")
+        raise DuplicateDocument(
+            f"This document has already been uploaded as {existing['filename']}."
+        )
 
-    pages = extract_pages(data)
     chunks = split_pages_into_chunks(pages, chunk_size, overlap, embeddings.token_spans)
 
     # Embed BEFORE touching the database: embedding is the slow step, and we

@@ -3,13 +3,17 @@
 Bugs in this file were first found by the QA tester (python -m qa.run).
 """
 
+from datetime import datetime
+
 from fpdf import FPDF
 
 from app.config import get_settings
 
 
-def small_pdf(text: str) -> bytes:
+def small_pdf(text: str, created: datetime | None = None) -> bytes:
     pdf = FPDF()
+    if created:
+        pdf.set_creation_date(created)  # changes the file bytes, not the text
     pdf.set_font("helvetica", size=12)
     pdf.add_page()
     pdf.multi_cell(0, 7, text)
@@ -30,6 +34,16 @@ def test_same_file_twice_is_refused(client, make_user, monkeypatch) -> None:
     assert second.status_code == 409
     assert "a.pdf" in second.json()["detail"]
     assert len(client.get("/documents").json()) == 1
+
+
+def test_re_exported_document_is_also_refused(client, make_user, monkeypatch) -> None:
+    # Same text, different bytes (another creation date): still a duplicate.
+    monkeypatch.setattr(get_settings(), "demo_user_id", make_user())
+    first = small_pdf("Exam room 8.11.02.", created=datetime(2026, 1, 1))
+    again = small_pdf("Exam room 8.11.02.", created=datetime(2026, 6, 1))
+    assert first != again
+    assert upload(client, "exam.pdf", first).status_code == 201
+    assert upload(client, "exam (1).pdf", again).status_code == 409
 
 
 def test_same_file_is_fine_for_another_user(client, make_user, monkeypatch) -> None:

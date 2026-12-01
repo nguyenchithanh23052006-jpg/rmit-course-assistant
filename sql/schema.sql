@@ -41,8 +41,9 @@ ALTER TABLE documents
     ADD COLUMN IF NOT EXISTS embedding_model TEXT NOT NULL
     DEFAULT 'local:intfloat/multilingual-e5-small';
 
--- SHA-256 "fingerprint" of the uploaded file, to refuse uploading the exact
--- same file twice (its chunks would otherwise appear twice in every search).
+-- SHA-256 "fingerprint" of the document's extracted text, to refuse uploading
+-- the same document twice (its chunks would otherwise appear twice in every
+-- search). Text, not file bytes: a re-exported PDF has new bytes, same text.
 -- Older rows have NULL; the index only covers rows that have a hash.
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_hash TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_documents_user_hash
