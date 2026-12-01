@@ -133,3 +133,9 @@ def test_follow_up_is_rewritten_using_the_conversation(client, user_with_docs) -
     assert "Dr. Jane Smith" in fake.prompts["rewrite"]
     # ...and the standalone question found the right page.
     assert "due Friday of week 6" in fake.prompts["answer"]
+
+
+def test_root_redirects_to_api_docs(client) -> None:
+    r = client.get("/", follow_redirects=False)
+    assert r.status_code == 307
+    assert r.headers["location"] == "/docs"

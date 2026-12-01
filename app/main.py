@@ -17,7 +17,7 @@ from typing import Annotated
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from app import chat as chat_service
 from app import db, embeddings, ingest, llm
@@ -83,6 +83,13 @@ def handle_external_service_error(request: Request, exc: Exception) -> JSONRespo
 
 # Note: endpoints are plain `def`, not `async def`. psycopg here is synchronous,
 # and FastAPI runs sync endpoints in a thread pool so they don't block each other.
+
+
+@app.get("/", include_in_schema=False)
+def root() -> RedirectResponse:
+    """Opening the API's bare URL in a browser used to show {"detail":"Not Found"},
+    which looks broken. Send visitors to the interactive API docs instead."""
+    return RedirectResponse(url="/docs")
 
 
 @app.get("/health", response_model=HealthResponse)
