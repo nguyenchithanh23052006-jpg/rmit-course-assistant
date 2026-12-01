@@ -7,7 +7,7 @@ Status:
 - Phase 1: /health, GET /stats
 - Phase 2: POST /documents, GET /documents, DELETE /documents/{id}
 - Phase 3: POST /chat
-- The other endpoints return 501 Not Implemented until later phases.
+- Phase 4: GET /conversations, GET /conversations/{id}, POST /feedback
 """
 
 import logging
@@ -27,6 +27,7 @@ from app.models import (
     ChatRequest,
     ChatResponse,
     ConversationOut,
+    ConversationSummary,
     DocumentOut,
     FeedbackRequest,
     HealthResponse,
@@ -72,14 +73,6 @@ def handle_llm_error(request: Request, exc: llm.LLMError) -> JSONResponse:
     """
     logger.warning("LLM error: %s", exc)
     return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content={"detail": str(exc)})
-
-
-def _not_implemented(phase: int) -> HTTPException:
-    """Helper for endpoints we haven't built yet."""
-    return HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail=f"Coming in Phase {phase}.",
-    )
 
 
 # Note: endpoints are plain `def`, not `async def`. psycopg here is synchronous,
@@ -202,17 +195,38 @@ def chat(request: ChatRequest, conn: DbConn, llm_client: LLM) -> ChatResponse:
     )
 
 
+@app.get("/conversations", response_model=list[ConversationSummary])
+def list_conversations(conn: DbConn) -> list[ConversationSummary]:
+    """The current user's conversations, newest first (for the sidebar)."""
+    rows = chat_service.list_conversations(conn, get_settings().demo_user_id)
+    return [ConversationSummary(**row) for row in rows]
+
+
 @app.get("/conversations/{conversation_id}", response_model=ConversationOut)
-def get_conversation(conversation_id: int) -> ConversationOut:
-    """Return a conversation and all its messages. (Phase 4)"""
-    raise _not_implemented(4)
+def get_conversation(conn: DbConn, conversation_id: int) -> ConversationOut:
+    """Return a conversation and all its messages, with any feedback given."""
+    try:
+        data = chat_service.get_conversation(conn, conversation_id, get_settings().demo_user_id)
+    except chat_service.ConversationNotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found.")
+    # Pydantic validates the nested dicts (messages, sources) into models.
+    return ConversationOut.model_validate(data)
 
 
 # ---------------------------------------------------------------- Feedback
 @app.post("/feedback", status_code=status.HTTP_204_NO_CONTENT)
-def give_feedback(request: FeedbackRequest) -> None:
-    """Thumbs up/down on an assistant answer. (Phase 4)"""
-    raise _not_implemented(4)
+def give_feedback(conn: DbConn, request: FeedbackRequest) -> None:
+    """Thumbs up (1) / down (-1) on an assistant answer. Sending again updates it."""
+    try:
+        chat_service.save_feedback(
+            conn, request.message_id, get_settings().demo_user_id, request.rating, request.comment
+        )
+    except chat_service.MessageNotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Message not found.")
+    except chat_service.NotAnAnswer:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "Feedback can only be given on assistant answers."
+        )
 
 
 # ---------------------------------------------------------------- Stats

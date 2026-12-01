@@ -11,11 +11,14 @@ from collections.abc import Iterator
 import numpy as np
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
 
 from app.config import get_settings
-from app.embeddings import EMBEDDING_DIM
+from app.embeddings import EMBEDDING_DIM, embed_passages
+from app.llm import LLMError
+from app.main import app, get_llm_client
 
 
 @pytest.fixture
@@ -80,3 +83,45 @@ def unit_vector(*weights: float) -> np.ndarray:
     v = np.zeros(EMBEDDING_DIM, dtype=np.float32)
     v[: len(weights)] = weights
     return v / np.linalg.norm(v)
+
+
+# ------------------------------------------------------------- API fixtures
+class FakeLLM:
+    """Returns a fixed answer and remembers the prompts it was given."""
+
+    def __init__(self, answer: str = "", error: str | None = None) -> None:
+        self.answer, self.error = answer, error
+        self.prompts: list[str] = []
+
+    def generate(self, system_prompt: str, user_prompt: str) -> str:
+        self.prompts.append(user_prompt)
+        if self.error:
+            raise LLMError(self.error)
+        return self.answer
+
+
+def use_llm(fake: FakeLLM) -> FakeLLM:
+    """Make the API use `fake` instead of the real LLM for this test."""
+    app.dependency_overrides[get_llm_client] = lambda: fake
+    return fake
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    with TestClient(app) as c:  # `with` runs startup (DB pool, model loading)
+        yield c
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def user_with_docs(db_conn, make_user, monkeypatch) -> int:
+    """A test user with a 2-page guide, acting as the 'logged-in' user."""
+    user = make_user()
+    texts = [
+        "The course coordinator is Dr. Jane Smith.",
+        "Assignment 1 is worth 30% and is due Friday of week 6.",
+    ]
+    vectors = embed_passages(texts)
+    add_document(db_conn, user, "guide.pdf", [(1, texts[0], vectors[0]), (2, texts[1], vectors[1])])
+    monkeypatch.setattr(get_settings(), "demo_user_id", user)  # undone after the test
+    return user

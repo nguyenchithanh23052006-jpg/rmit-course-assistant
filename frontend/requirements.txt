@@ -1,0 +1,4 @@
+# The frontend only talks to the API over HTTP, so it needs far less than the
+# backend (no PyTorch, no database driver). Separate file = smaller image later.
+streamlit>=1.40
+httpx>=0.27

@@ -4,55 +4,9 @@ The fake LLM lets us test our own code (retrieval, citations, saving history,
 error handling) without an API key, without cost, and with fixed answers.
 """
 
-import pytest
-from fastapi.testclient import TestClient
-
 from app import prompts
 from app.config import get_settings
-from app.embeddings import embed_passages
-from app.llm import LLMError
-from app.main import app, get_llm_client
-from tests.conftest import add_document
-
-
-class FakeLLM:
-    """Returns a fixed answer and remembers the prompt it was given."""
-
-    def __init__(self, answer: str = "", error: str | None = None) -> None:
-        self.answer, self.error = answer, error
-        self.prompts: list[str] = []
-
-    def generate(self, system_prompt: str, user_prompt: str) -> str:
-        self.prompts.append(user_prompt)
-        if self.error:
-            raise LLMError(self.error)
-        return self.answer
-
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:  # `with` runs startup (DB pool, model loading)
-        yield c
-    app.dependency_overrides.clear()
-
-
-@pytest.fixture
-def user_with_docs(db_conn, make_user, monkeypatch) -> int:
-    """A test user with a 2-page guide, used as the 'logged-in' user."""
-    user = make_user()
-    texts = [
-        "The course coordinator is Dr. Jane Smith.",
-        "Assignment 1 is worth 30% and is due Friday of week 6.",
-    ]
-    vectors = embed_passages(texts)
-    add_document(db_conn, user, "guide.pdf", [(1, texts[0], vectors[0]), (2, texts[1], vectors[1])])
-    monkeypatch.setattr(get_settings(), "demo_user_id", user)  # undone after the test
-    return user
-
-
-def use_llm(fake: FakeLLM) -> FakeLLM:
-    app.dependency_overrides[get_llm_client] = lambda: fake
-    return fake
+from tests.conftest import FakeLLM, use_llm
 
 
 def count_messages(db_conn, user: int) -> int:

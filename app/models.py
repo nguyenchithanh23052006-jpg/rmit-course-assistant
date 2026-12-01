@@ -52,6 +52,7 @@ class MessageOut(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     sources: list[Source]
+    rating: Literal[-1, 1] | None = None  # feedback already given (assistant only)
     created_at: datetime
 
 
@@ -59,6 +60,14 @@ class ConversationOut(BaseModel):
     id: int
     created_at: datetime
     messages: list[MessageOut]
+
+
+class ConversationSummary(BaseModel):
+    """One row in the sidebar's chat-history list."""
+
+    id: int
+    title: str  # start of the first question
+    created_at: datetime
 
 
 # ---------- Feedback ----------
