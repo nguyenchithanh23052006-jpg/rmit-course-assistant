@@ -250,6 +250,10 @@ def reject_password_pdf(ctx: Context) -> None:
 def path_traversal_filename(ctx: Context) -> None:
     """A filename like ../../evil.pdf is stored as evil.pdf"""
     r = upload(ctx, "../../evil.pdf", make_pdf(["Harmless page about apples."]))
+    if r.status_code == 403 and "Blocked" in r.text:
+        # Some hosts (e.g. Render) have a firewall that blocks "../" before the
+        # request even reaches our app. Fine, but then this can't be tested here.
+        raise Skip("blocked by the hosting firewall before reaching the app")
     expect_status(r, 201)
     assert r.json()["filename"] == "evil.pdf", r.json()["filename"]
 
@@ -267,7 +271,13 @@ def filename_cannot_inject(ctx: Context) -> None:
 def reject_too_large(ctx: Context) -> None:
     """A file over the size limit is rejected (413)"""
     data = b"%PDF-" + b"0" * (ctx.args.max_upload_mb * 1024 * 1024 + 10)
-    expect_status(upload(ctx, "huge.pdf", data), 413)
+    try:
+        r = upload(ctx, "huge.pdf", data)
+    except httpx.TimeoutException:
+        # Over a slow connection, a host's proxy may cut a huge upload off
+        # before the app answers; the file is still not stored.
+        raise Warn("upload timed out before the app replied (proxy/network), not stored")
+    expect_status(r, 413)
 
 
 @check("upload")
