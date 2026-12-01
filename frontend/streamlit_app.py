@@ -1,6 +1,6 @@
 """Streamlit chat UI for the RMIT Course Assistant.
 
-Run (with the API already running on port 8000):
+Run (with the API already running on port 8000), from the project root:
     streamlit run frontend/streamlit_app.py
 
 How Streamlit works (the one idea to understand):
@@ -10,6 +10,8 @@ How Streamlit works (the one idea to understand):
 
 The UI never touches the database. It only calls the FastAPI backend over
 HTTP, the same way any other client (a mobile app, curl) would.
+
+Colours, font and corner radius come from .streamlit/config.toml.
 """
 
 import os
@@ -19,6 +21,17 @@ import httpx
 import streamlit as st
 
 API_URL = os.getenv("API_URL", "http://localhost:8000")
+
+USER_AVATAR = "🧑‍🎓"
+BOT_AVATAR = "📚"
+
+# Shown on the welcome screen; clicking one asks it.
+EXAMPLE_QUESTIONS = [
+    ("📅", "When is Assessment 2 due?"),
+    ("⏰", "Nộp bài trễ bị trừ mấy điểm?"),
+    ("🤖", "Can I use generative AI tools?"),
+    ("🎓", "Điểm HD là từ bao nhiêu điểm?"),
+]
 
 st.set_page_config(page_title="RMIT Course Assistant", page_icon="📚", layout="wide")
 
@@ -46,7 +59,7 @@ def api(method: str, path: str, **kwargs: Any) -> Any:
             detail = response.json().get("detail", response.text)
         except ValueError:  # body wasn't JSON
             detail = response.text
-        st.error(f"Error {response.status_code}: {detail}")
+        st.error(f"Error {response.status_code}: {detail}", icon="⚠️")
         return None
     return response.json() if response.content else {}
 
@@ -76,6 +89,11 @@ def load_conversation(conversation_id: int) -> None:
         st.session_state.messages = data["messages"]
 
 
+def ask_example(question: str) -> None:
+    """Button callback: remember the question; the chat code below sends it."""
+    st.session_state.pending_question = question
+
+
 def send_feedback(message_id: int, widget_key: str) -> None:
     """Called when a thumbs button is clicked (an `on_change` callback).
 
@@ -86,82 +104,120 @@ def send_feedback(message_id: int, widget_key: str) -> None:
     if value is None:
         return
     if api("POST", "/feedback", json={"message_id": message_id, "rating": 1 if value == 1 else -1}) is not None:
-        st.toast("Thanks for the feedback!")
+        st.toast("Thanks for the feedback!", icon="🙏")
 
 
 def delete_document(doc_id: int) -> None:
     if api("DELETE", f"/documents/{doc_id}") is not None:
-        st.toast("Document deleted.")
+        st.toast("Document deleted.", icon="🗑️")
+
+
+def escape_markdown(text: str) -> str:
+    """Streamlit's markdown treats $...$ as LaTeX math; escape it so
+    "fee is $500 or $200" isn't rendered as a formula."""
+    return text.replace("$", r"\$")
+
+
+def source_badges(sources: list[dict]) -> str:
+    """Citations as coloured badges, e.g. `📄 guide.pdf · p.3`.
+
+    `:blue-badge[...]` is Streamlit's markdown syntax for a badge. Square
+    brackets in a filename would end the badge early, so swap them out.
+    """
+    badges = []
+    for s in sources:
+        name = s["filename"].replace("[", "(").replace("]", ")")
+        badges.append(f":blue-badge[📄 {name} · p.{s['page']}]")
+    return " ".join(badges)
+
+
+# Load once per run; used by the sidebar, header and welcome screen.
+documents = api("GET", "/documents") or []
+conversations = api("GET", "/conversations") or []
+stats = api("GET", "/stats") or {}
 
 
 # -------------------------------------------------------------------- sidebar
 with st.sidebar:
-    st.header("📄 Documents")
+    st.markdown("### 📚 Course Assistant")
+    st.caption("Answers from your course PDFs · English & Tiếng Việt")
+    st.button("New chat", icon="✏️", on_click=new_chat, type="primary", width="stretch")
 
-    # A form groups widgets: nothing is sent until the button is pressed,
-    # and clear_on_submit empties the uploader afterwards.
-    with st.form("upload", clear_on_submit=True):
-        files = st.file_uploader("Course PDFs", type="pdf", accept_multiple_files=True)
-        submitted = st.form_submit_button("Upload", width="stretch")
-    if submitted and files:
-        for f in files:
-            with st.spinner(f"Reading and indexing {f.name}…"):
-                doc = api("POST", "/documents", files={"file": (f.name, f.getvalue(), "application/pdf")})
-            if doc:
-                st.toast(f"✅ {doc['filename']}: {doc['num_pages']} pages, {doc['num_chunks']} chunks")
+    # ---- Documents
+    st.markdown(f"#### Documents :gray-badge[{len(documents)}]")
+    # Open the uploader automatically when there's nothing uploaded yet.
+    with st.expander("Upload PDFs", icon="⬆️", expanded=not documents):
+        # A form groups widgets: nothing is sent until the button is pressed,
+        # and clear_on_submit empties the uploader afterwards.
+        with st.form("upload", clear_on_submit=True, border=False):
+            files = st.file_uploader(
+                "Course guides, slides, policies", type="pdf", accept_multiple_files=True
+            )
+            submitted = st.form_submit_button("Upload", type="primary", width="stretch")
+        if submitted and files:
+            for f in files:
+                with st.spinner(f"Reading and indexing {f.name}…"):
+                    doc = api("POST", "/documents", files={"file": (f.name, f.getvalue(), "application/pdf")})
+                if doc:
+                    st.toast(f"{doc['filename']}: {doc['num_pages']} pages, {doc['num_chunks']} chunks", icon="✅")
+            st.rerun()  # refresh the document list and stats
 
-    documents = api("GET", "/documents") or []
-    if not documents:
-        st.caption("No documents yet. Upload a PDF to start.")
     for doc in documents:
-        name_col, delete_col = st.columns([3, 1], vertical_alignment="center")
-        name_col.markdown(f"**{doc['filename']}**  \n{doc['num_pages']} pages · {doc['num_chunks']} chunks")
-        if not doc.get("searchable", True):
-            name_col.caption("⚠️ Indexed with a different embedding model, so it's not searched. "
-                             "Delete it and upload it again.")
-        # A popover asks for confirmation, because deleting can't be undone.
-        # Empty label + icon keeps the button small enough for the sidebar.
-        with delete_col.popover("", icon=":material/delete:", help="Delete this document"):
-            st.write(f"Delete **{doc['filename']}**? This can't be undone.")
-            st.button("Delete", key=f"delete_{doc['id']}", type="primary",
-                      on_click=delete_document, args=(doc["id"],))
+        with st.container(border=True):
+            info_col, delete_col = st.columns([5, 1], vertical_alignment="center")
+            info_col.markdown(f"**{doc['filename']}**")
+            info_col.caption(f"📄 {doc['num_pages']} pages · {doc['num_chunks']} chunks")
+            if not doc.get("searchable", True):
+                info_col.caption("⚠️ Indexed with another embedding model, so it's not searched. "
+                                 "Delete it and upload it again.")
+            # A popover asks for confirmation, because deleting can't be undone.
+            with delete_col.popover("", icon=":material/delete:", help="Delete this document"):
+                st.write(f"Delete **{doc['filename']}**? This can't be undone.")
+                st.button("Delete", key=f"delete_{doc['id']}", type="primary",
+                          on_click=delete_document, args=(doc["id"],))
 
-    st.divider()
-    st.header("💬 Chats")
-    st.button("➕ New chat", on_click=new_chat, width="stretch")
-    for conv in api("GET", "/conversations") or []:
+    # ---- Chat history
+    st.markdown("#### Recent chats")
+    if not conversations:
+        st.caption("Your conversations will appear here.")
+    for conv in conversations:
         is_current = conv["id"] == st.session_state.conversation_id
         st.button(
             conv["title"],
             key=f"conv_{conv['id']}",
+            icon=":material/chat_bubble:" if is_current else ":material/chat_bubble_outline:",
             on_click=load_conversation,
             args=(conv["id"],),
-            type="primary" if is_current else "secondary",
+            # "tertiary" = no border/background, so the list looks calm;
+            # the open chat gets a normal button so it stands out.
+            type="secondary" if is_current else "tertiary",
             width="stretch",
         )
 
-    st.divider()
-    with st.expander("📊 Stats"):
-        stats = api("GET", "/stats")
-        if stats:
-            st.metric("Documents", stats["num_documents"])
-            st.metric("Questions asked", stats["questions_asked"])
-            pct = stats["positive_feedback_pct"]
-            st.metric("Positive feedback", "—" if pct is None else f"{pct}%")
+
+# --------------------------------------------------------------------- header
+st.title("RMIT Course Assistant")
+st.caption("Ask about your course documents in English or Vietnamese. "
+           "Every answer cites the file and page it came from.")
+# Stats as one line of small badges: stays readable on narrow screens,
+# where three metric cards would get squeezed.
+pct = stats.get("positive_feedback_pct")
+st.markdown(
+    f":gray-badge[📄 {stats.get('num_documents', 0)} documents] "
+    f":gray-badge[💬 {stats.get('questions_asked', 0)} questions] "
+    f":gray-badge[👍 {'—' if pct is None else f'{pct:.0f}%'} positive feedback]"
+)
 
 
-# ----------------------------------------------------------------- chat area
+# ------------------------------------------------------------- chat messages
 def render_message(msg: dict) -> None:
-    with st.chat_message(msg["role"]):
-        # Streamlit's markdown treats $...$ as LaTeX math; escape it so
-        # "fee is $500 or $200" isn't rendered as a formula.
-        st.markdown(msg["content"].replace("$", r"\$"))
-        if msg["role"] != "assistant":
+    is_user = msg["role"] == "user"
+    with st.chat_message(msg["role"], avatar=USER_AVATAR if is_user else BOT_AVATAR):
+        st.markdown(escape_markdown(msg["content"]))
+        if is_user:
             return
         if msg["sources"]:
-            st.caption("Sources: " + " · ".join(
-                f"📄 {s['filename']}, p.{s['page']}" for s in msg["sources"]
-            ))
+            st.markdown(source_badges(msg["sources"]))
         key = f"feedback_{msg['id']}"
         # Show feedback given earlier (e.g. when reopening an old chat).
         # Must be set before the widget is created.
@@ -170,21 +226,45 @@ def render_message(msg: dict) -> None:
         st.feedback("thumbs", key=key, on_change=send_feedback, args=(msg["id"], key))
 
 
-st.title("📚 RMIT Course Assistant")
-st.caption(
-    "Ask about your uploaded course documents in English or Vietnamese. "
-    "Answers come only from your PDFs and cite [file, page]."
-)
+def render_welcome() -> None:
+    """Shown in an empty chat: how it works + example questions."""
+    with st.container(border=True):
+        st.markdown("#### 👋 Hi! What would you like to know about your course?")
+        step1, step2, step3 = st.columns(3)
+        step1.markdown("**1 · Upload**  \nAdd course guides, slides or policies (PDF) in the sidebar.")
+        step2.markdown("**2 · Ask**  \nType a question in English or Tiếng Việt.")
+        step3.markdown("**3 · Check**  \nEvery answer shows the file and page it came from.")
 
-for message in st.session_state.messages:
-    render_message(message)
+    if not documents:
+        st.info("Start by uploading a PDF in the sidebar.", icon="⬅️")
+        return
 
-# The walrus operator (:=) assigns AND tests: the block runs only when the
-# user has just sent a message.
-if question := st.chat_input("Ask a question… / Đặt câu hỏi…"):
-    with st.chat_message("user"):
-        st.markdown(question.replace("$", r"\$"))
-    with st.chat_message("assistant"):
+    st.markdown("##### Try asking")
+    columns = st.columns(2)
+    for i, (icon, question) in enumerate(EXAMPLE_QUESTIONS):
+        columns[i % 2].button(
+            question, key=f"example_{i}", icon=icon, width="stretch",
+            on_click=ask_example, args=(question,),
+        )
+
+
+if st.session_state.messages:
+    for message in st.session_state.messages:
+        render_message(message)
+else:
+    render_welcome()
+
+
+# ------------------------------------------------------------------ chat input
+# A question comes from the input box OR from an example button.
+# pop() reads the pending question and removes it, so it's only sent once.
+typed = st.chat_input("Ask a question… / Đặt câu hỏi…")
+question = typed or st.session_state.pop("pending_question", None)
+
+if question:
+    with st.chat_message("user", avatar=USER_AVATAR):
+        st.markdown(escape_markdown(question))
+    with st.chat_message("assistant", avatar=BOT_AVATAR):
         with st.spinner("Searching your documents…"):
             result = api("POST", "/chat", json={
                 "question": question,

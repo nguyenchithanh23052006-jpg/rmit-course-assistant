@@ -13,6 +13,8 @@ COPY frontend/requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY --chown=appuser frontend/streamlit_app.py .
+# Theme and settings (Streamlit reads .streamlit/ from the working directory).
+COPY --chown=appuser .streamlit/ .streamlit/
 USER appuser
 
 EXPOSE 8501

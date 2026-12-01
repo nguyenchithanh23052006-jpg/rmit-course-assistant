@@ -1,0 +1,34 @@
+# Streamlit settings and theme. Streamlit reads this file from the folder you
+# run `streamlit run` in (the project root; /app in the Docker image).
+# Docs: https://docs.streamlit.io/develop/api-reference/configuration/config.toml
+
+[client]
+toolbarMode = "minimal"        # hide the developer menu / "Deploy" button
+
+[theme]
+# Be Vietnam Pro is designed for Vietnamese diacritics (ộ, ữ, ế…).
+# If Google Fonts can't load (offline), the browser falls back to sans-serif.
+font = "Be Vietnam Pro:https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap, sans-serif"
+baseRadius = "0.75rem"         # rounded corners on buttons, inputs, containers
+showSidebarBorder = true
+
+# Two palettes: Streamlit picks one from the user's system light/dark setting.
+[theme.light]
+primaryColor = "#4F46E5"              # indigo accent (buttons, links, focus)
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F5FA"  # inputs, chat bubbles, code
+textColor = "#1E2230"
+borderColor = "#E3E6EF"
+
+[theme.light.sidebar]
+backgroundColor = "#F7F8FC"
+
+[theme.dark]
+primaryColor = "#818CF8"              # lighter indigo reads better on dark
+backgroundColor = "#0F1117"
+secondaryBackgroundColor = "#1A1D27"
+textColor = "#E6E8EE"
+borderColor = "#2A2F3C"
+
+[theme.dark.sidebar]
+backgroundColor = "#141722"
