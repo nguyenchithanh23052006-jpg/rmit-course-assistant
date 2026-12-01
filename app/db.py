@@ -12,11 +12,24 @@ connections open and lends them to requests, so each request skips that cost.
 from collections.abc import Iterator
 
 import psycopg
+from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 # Module-level pool, created once at app startup (see main.py `lifespan`).
 _pool: ConnectionPool | None = None
+
+
+def _configure_connection(conn: psycopg.Connection) -> None:
+    """Run once for every new connection the pool opens.
+
+    register_vector teaches psycopg to convert numpy arrays <-> the Postgres
+    `vector` type, so we can pass embeddings directly as query parameters.
+    It runs a small query to look up the type, so we commit afterwards:
+    the pool requires new connections to be idle (not inside a transaction).
+    """
+    register_vector(conn)
+    conn.commit()
 
 
 def open_pool(database_url: str) -> None:
@@ -33,6 +46,7 @@ def open_pool(database_url: str) -> None:
         max_size=5,
         # dict_row: rows come back as {"id": 1, "filename": ...} instead of tuples.
         kwargs={"row_factory": dict_row},
+        configure=_configure_connection,
         open=True,
     )
     _pool.wait(timeout=10)  # fail fast at startup instead of on the first request

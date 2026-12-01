@@ -21,6 +21,7 @@ class DocumentOut(BaseModel):
     id: int
     filename: str
     num_pages: int
+    num_chunks: int
     uploaded_at: datetime
 
 

@@ -1,7 +1,13 @@
-# Phase 1 dependencies. We'll add pypdf, sentence-transformers, pgvector,
-# google-genai, streamlit and pytest in later phases.
+# Runtime dependencies (what the API needs to run).
 fastapi>=0.115,<1.0          # web framework
 uvicorn[standard]>=0.30      # ASGI server that runs FastAPI
+python-multipart>=0.0.9      # lets FastAPI receive file uploads (multipart/form-data)
 psycopg[binary]>=3.2,<4      # PostgreSQL driver (psycopg 3)
 psycopg-pool>=3.2,<4         # connection pool for psycopg
+pgvector>=0.3                # teaches psycopg to send/receive the `vector` type
 pydantic-settings>=2.4,<3    # reads config from environment / .env
+
+# Phase 2: PDF + embeddings
+pypdf[crypto]>=5.0           # PDF text extraction; [crypto] opens "permission-locked" PDFs
+sentence-transformers>=3.0   # runs the embedding model (pulls in PyTorch)
+numpy>=1.26

@@ -3,20 +3,25 @@
 Run locally:  uvicorn app.main:app --reload
 Then open:    http://localhost:8000/docs
 
-Phase 1 status:
-- /health, GET /documents and GET /stats work (pure SQL).
-- The other endpoints exist but return 501 Not Implemented until later phases.
+Status:
+- Phase 1: /health, GET /stats
+- Phase 2: POST /documents, GET /documents, DELETE /documents/{id}
+- The other endpoints return 501 Not Implemented until later phases.
 """
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated
 
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, UploadFile, status
 
-from app import db
+from app import db, embeddings, ingest
 from app.config import get_settings
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 from app.models import (
     ChatRequest,
     ChatResponse,
@@ -32,6 +37,9 @@ from app.models import (
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Code before `yield` runs at startup, code after it runs at shutdown."""
     db.open_pool(get_settings().database_url)
+    # Load the embedding model now, so the first upload isn't slow
+    # (and a wrong model name fails at startup, not on a user's request).
+    embeddings.get_model()
     yield
     db.close_pool()
 
@@ -65,20 +73,52 @@ def health(conn: DbConn) -> HealthResponse:
 
 # ---------------------------------------------------------------- Documents
 @app.post("/documents", response_model=DocumentOut, status_code=status.HTTP_201_CREATED)
-def upload_document() -> DocumentOut:
-    """Upload a PDF, chunk it, embed it, store it. (Phase 2)"""
-    raise _not_implemented(2)
+def upload_document(conn: DbConn, file: UploadFile) -> DocumentOut:
+    """Upload a PDF: extract text per page, chunk, embed, and store it."""
+    settings = get_settings()
+
+    # Keep only the name ("../../x.pdf" -> "x.pdf"); never trust client paths.
+    filename = Path(file.filename or "upload.pdf").name
+    if not filename.lower().endswith(".pdf"):
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Only .pdf files are accepted.")
+
+    # Read at most limit+1 bytes: if we got more than the limit, it's too big.
+    # (Reading the whole file first could use unlimited memory.)
+    max_bytes = settings.max_upload_mb * 1024 * 1024
+    data = file.file.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise HTTPException(
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            f"File is larger than {settings.max_upload_mb} MB.",
+        )
+
+    try:
+        doc = ingest.ingest_pdf(
+            conn,
+            user_id=settings.demo_user_id,
+            filename=filename,
+            data=data,
+            chunk_size=settings.chunk_size,
+            overlap=settings.chunk_overlap,
+        )
+    except ingest.IngestError as exc:
+        # 422 = "I understood the request, but this file can't be processed."
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    return DocumentOut(**doc)
 
 
 @app.get("/documents", response_model=list[DocumentOut])
 def list_documents(conn: DbConn) -> list[DocumentOut]:
-    """List the current user's documents, newest first."""
+    """List the current user's documents with their chunk counts, newest first."""
     rows = conn.execute(
         """
-        SELECT id, filename, num_pages, uploaded_at
-        FROM documents
-        WHERE user_id = %s
-        ORDER BY uploaded_at DESC
+        SELECT d.id, d.filename, d.num_pages, d.uploaded_at,
+               count(c.id) AS num_chunks
+        FROM documents d
+        LEFT JOIN chunks c ON c.document_id = d.id   -- LEFT: keep docs with 0 chunks
+        WHERE d.user_id = %s
+        GROUP BY d.id
+        ORDER BY d.uploaded_at DESC
         """,
         # %s is a parameter placeholder: psycopg sends the value separately,
         # so it can never be interpreted as SQL (prevents SQL injection).
@@ -88,9 +128,15 @@ def list_documents(conn: DbConn) -> list[DocumentOut]:
 
 
 @app.delete("/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_document(document_id: int) -> None:
-    """Delete a document and (via ON DELETE CASCADE) its chunks. (Phase 2)"""
-    raise _not_implemented(2)
+def delete_document(conn: DbConn, document_id: int) -> None:
+    """Delete a document; ON DELETE CASCADE removes its chunks too."""
+    deleted = conn.execute(
+        # The user_id check stops one user from deleting another user's file.
+        "DELETE FROM documents WHERE id = %s AND user_id = %s RETURNING id",
+        (document_id, get_settings().demo_user_id),
+    ).fetchone()
+    if deleted is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found.")
 
 
 # ---------------------------------------------------------------- Chat
