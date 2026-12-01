@@ -6,6 +6,7 @@ Then open:    http://localhost:8000/docs
 Status:
 - Phase 1: /health, GET /stats
 - Phase 2: POST /documents, GET /documents, DELETE /documents/{id}
+- Phase 3: POST /chat
 - The other endpoints return 501 Not Implemented until later phases.
 """
 
@@ -16,12 +17,12 @@ from pathlib import Path
 from typing import Annotated
 
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, UploadFile, status
+from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, status
+from fastapi.responses import JSONResponse
 
-from app import db, embeddings, ingest
+from app import chat as chat_service
+from app import db, embeddings, ingest, llm
 from app.config import get_settings
-
-logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 from app.models import (
     ChatRequest,
     ChatResponse,
@@ -31,6 +32,9 @@ from app.models import (
     HealthResponse,
     StatsResponse,
 )
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -48,6 +52,26 @@ app = FastAPI(title="RMIT Course Assistant", version="0.1.0", lifespan=lifespan)
 
 # Type alias so every endpoint can just say `conn: DbConn`.
 DbConn = Annotated[psycopg.Connection, Depends(db.get_db)]
+
+
+def get_llm_client() -> llm.LLMClient:
+    """Dependency for the LLM. Tests replace it with a fake via
+    `app.dependency_overrides`, so they never call the real API."""
+    return llm.get_llm()
+
+
+LLM = Annotated[llm.LLMClient, Depends(get_llm_client)]
+
+
+@app.exception_handler(llm.LLMError)
+def handle_llm_error(request: Request, exc: llm.LLMError) -> JSONResponse:
+    """Any LLMError, from any endpoint, becomes a clear 503 response.
+
+    503 Service Unavailable = "our side is fine, but a service we depend on
+    isn't working right now; try again later".
+    """
+    logger.warning("LLM error: %s", exc)
+    return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content={"detail": str(exc)})
 
 
 def _not_implemented(phase: int) -> HTTPException:
@@ -141,9 +165,41 @@ def delete_document(conn: DbConn, document_id: int) -> None:
 
 # ---------------------------------------------------------------- Chat
 @app.post("/chat", response_model=ChatResponse)
-def chat(request: ChatRequest) -> ChatResponse:
-    """Answer a question from the uploaded documents, with citations. (Phase 3)"""
-    raise _not_implemented(3)
+def chat(request: ChatRequest, conn: DbConn, llm_client: LLM) -> ChatResponse:
+    """Answer a question from the uploaded documents, with citations.
+
+    Everything runs in one transaction: if the LLM fails, the new
+    conversation and the question are rolled back too, so the history
+    never contains a question without an answer.
+    """
+    settings = get_settings()
+    user_id = settings.demo_user_id
+
+    # 1. Check the conversation first: a cheap 404 before an expensive LLM call.
+    if request.conversation_id is not None:
+        try:
+            chat_service.check_conversation(conn, request.conversation_id, user_id)
+        except chat_service.ConversationNotFound:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found.")
+
+    # 2. Retrieve + generate (may raise LLMError -> 503 via the handler above).
+    answer = chat_service.generate_answer(
+        conn, llm_client, request.question, user_id, settings.top_k
+    )
+
+    # 3. Save the question and the answer.
+    conversation_id = request.conversation_id or chat_service.create_conversation(conn, user_id)
+    chat_service.save_message(conn, conversation_id, "user", request.question)
+    message_id = chat_service.save_message(
+        conn, conversation_id, "assistant", answer.text, answer.sources
+    )
+
+    return ChatResponse(
+        conversation_id=conversation_id,
+        message_id=message_id,
+        answer=answer.text,
+        sources=answer.sources,
+    )
 
 
 @app.get("/conversations/{conversation_id}", response_model=ConversationOut)

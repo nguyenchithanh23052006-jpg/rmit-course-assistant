@@ -7,8 +7,9 @@ Keeping all config in one class means:
 """
 
 from functools import lru_cache
+from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -35,6 +36,21 @@ class Settings(BaseSettings):
 
     # --- Uploads ---
     max_upload_mb: int = Field(default=20, ge=1)
+
+    # --- Retrieval ---
+    top_k: int = Field(default=5, ge=1, le=20)  # chunks sent to the LLM per question
+
+    # --- LLM ---
+    llm_provider: Literal["gemini", "ollama"] = "gemini"
+    # SecretStr hides the value in logs/print(): it shows as '**********'.
+    # Optional so the app still starts (for uploads) before you have a key;
+    # /chat returns a clear 503 error until it's set.
+    gemini_api_key: SecretStr | None = None
+    # "-latest" alias = Google's current Flash model, so the name doesn't go stale.
+    gemini_model: str = "gemini-flash-latest"
+    ollama_url: str = "http://localhost:11434"
+    ollama_model: str = "qwen2.5:3b"
+    llm_timeout_seconds: int = Field(default=60, ge=5)
 
     @model_validator(mode="after")
     def _overlap_smaller_than_chunk(self) -> "Settings":
