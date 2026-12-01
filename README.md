@@ -85,6 +85,21 @@ See [sql/schema.sql](sql/schema.sql).
 | UI | Streamlit | Chat UI in pure Python |
 | Deploy | Docker, docker-compose, Render Blueprint | Same images locally and in the cloud |
 
+## Sample documents
+
+To try the bot without real course files, upload the **fictional** PDFs in
+[samples/](samples/) (every page is marked as a sample; they are not official RMIT documents):
+
+| File | Type | Try asking |
+|---|---|---|
+| `COSC9100_web_programming_guide.pdf` | Course guide | "Does COSC9100 have a final exam?" |
+| `COSC9200_database_concepts_guide.pdf` | Course guide | "Can I bring notes to the COSC9200 SQL test?" |
+| `academic_policies_handbook.pdf` | Policies (incl. a Vietnamese page) | "What happens if I arrive 40 minutes late to an exam?" |
+| `COSC9200_week3_sql_joins_slides.pdf` | Lecture slides | "Why does my LEFT JOIN behave like an INNER JOIN?" |
+| [`eval/docs/sample_course_guide.pdf`](eval/docs/sample_course_guide.pdf) | Course guide (used by the evaluation) | "When is Assessment 2 due?" |
+
+Regenerate them with `python -m samples.make_sample_docs`.
+
 ## Quick start (Docker)
 
 You need Docker (Docker Desktop, or Colima on macOS) and a free Gemini API key from
@@ -302,6 +317,7 @@ app/
   chat.py         RAG pipeline, history, feedback
 frontend/         Streamlit UI (+ its own Dockerfile and requirements)
 eval/             sample PDF, questions.json, run_eval.py, results.csv
+samples/          fictional demo PDFs + their generator
 qa/run.py         end-to-end QA tester for the running app
 sql/schema.sql    idempotent schema (pgvector + HNSW index)
 tests/            pytest: chunking, retrieval, prompts, API, eval, schema
