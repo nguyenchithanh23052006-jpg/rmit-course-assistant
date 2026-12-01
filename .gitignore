@@ -11,3 +11,6 @@ __pycache__/
 .vscode/
 .idea/
 .DS_Store
+
+# Evaluation per-question details (large, regenerated each run)
+eval/runs/

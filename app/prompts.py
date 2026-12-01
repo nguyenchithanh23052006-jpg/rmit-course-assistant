@@ -83,3 +83,39 @@ def extract_cited_sources(answer: str, chunks: list[RetrievedChunk]) -> list[Sou
 def is_not_found(answer: str) -> bool:
     """True if the model said the answer isn't in the documents."""
     return NOT_FOUND_EN in answer or NOT_FOUND_VI in answer
+
+
+# ------------------------------------------------------------- evaluation
+# Used by eval/run_eval.py: a second LLM call grades each answer (0 or 1)
+# against the reference answer written in eval/questions.json.
+JUDGE_SYSTEM_PROMPT = """You grade answers from a course assistant chatbot.
+You get a question, a reference answer, and the chatbot's answer.
+
+Score 1 if the chatbot's answer contains the key facts of the reference answer \
+and does not contradict it. Extra correct details, citations in [brackets] and a \
+different language (English/Vietnamese) are fine.
+Score 0 if a key fact is missing or wrong, or if the chatbot says it could not \
+find the answer.
+
+Reply with JSON only, no other text: {"correct": 0 or 1, "reason": "<one short sentence>"}"""
+
+
+def build_judge_prompt(question: str, reference: str, answer: str) -> str:
+    return (
+        f"Question: {question}\n\n"
+        f"Reference answer: {reference}\n\n"
+        f"Chatbot answer: {answer}"
+    )
+
+
+_VERDICT = re.compile(r'"correct"\s*:\s*"?([01])"?')
+
+
+def parse_judge_verdict(text: str) -> int | None:
+    """Extract the 0/1 score from the judge's reply, or None if unreadable.
+
+    A regex instead of json.loads, because models often wrap JSON in
+    ```json fences or add a sentence before it.
+    """
+    match = _VERDICT.search(text)
+    return int(match.group(1)) if match else None
