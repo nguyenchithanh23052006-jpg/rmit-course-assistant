@@ -55,8 +55,9 @@ class Settings(BaseSettings):
     # Optional so the app still starts (for uploads) before you have a key;
     # /chat returns a clear 503 error until it's set.
     gemini_api_key: SecretStr | None = None
-    # "-latest" alias = Google's current Flash model, so the name doesn't go stale.
-    gemini_model: str = "gemini-flash-latest"
+    # A fast, free-tier model. Model names change often: list the ones your key
+    # can use with client.models.list() (see README) and set GEMINI_MODEL.
+    gemini_model: str = "gemini-3.5-flash-lite"
     ollama_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:3b"
     llm_timeout_seconds: int = Field(default=60, ge=5)

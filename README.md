@@ -126,11 +126,17 @@ Nothing secret is hard-coded.
 | `EMBEDDING_PROVIDER` | `local` | `local` (e5 on your CPU) or `gemini` (API) |
 | `LLM_PROVIDER` | `gemini` | `gemini` or `ollama` |
 | `GEMINI_API_KEY` | (empty) | Needed for Gemini answers and/or embeddings |
-| `GEMINI_MODEL` | `gemini-flash-latest` | Chat model (an alias for the current Flash model) |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Chat model. Names change often; list yours with the command below |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `500` / `50` | Tokens per chunk / tokens shared between chunks |
 | `TOP_K` | `5` | Chunks sent to the LLM per question |
 | `MAX_UPLOAD_MB` | `20` | Upload size limit |
 | `API_URL` | `http://localhost:8000` | Where the UI finds the API |
+
+Which Gemini models can your key use?
+
+```bash
+python -c "from google import genai; from app.config import Settings; c = genai.Client(api_key=Settings().gemini_api_key.get_secret_value()); print([m.name for m in c.models.list() if 'generateContent' in (m.supported_actions or [])])"
+```
 
 ## API
 
