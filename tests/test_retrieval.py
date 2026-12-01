@@ -43,5 +43,20 @@ def test_only_the_users_own_documents_are_searched(db_conn, make_user) -> None:
     assert [r.filename for r in results] == ["mine.pdf"]
 
 
+def test_documents_from_another_embedding_model_are_skipped(db_conn, make_user) -> None:
+    user = make_user()
+    add_document(db_conn, user, "current.pdf", [(1, "current", unit_vector(0, 1))])
+    old = add_document(db_conn, user, "old.pdf", [(1, "old", unit_vector(1))])  # perfect match...
+    db_conn.execute(  # ...but indexed with a different model
+        "UPDATE documents SET embedding_model = 'gemini:other@384' WHERE id = %s", (old,)
+    )
+
+    results = search(db_conn, unit_vector(1), user, top_k=5)
+
+    assert [r.filename for r in results] == ["current.pdf"]
+    # Asking explicitly for the other model finds only that document.
+    assert [r.filename for r in search(db_conn, unit_vector(1), user, 5, "gemini:other@384")] == ["old.pdf"]
+
+
 def test_no_documents_returns_empty_list(db_conn, make_user) -> None:
     assert search(db_conn, unit_vector(1), make_user(), top_k=5) == []

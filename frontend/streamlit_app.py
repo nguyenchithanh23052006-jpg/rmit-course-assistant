@@ -116,6 +116,9 @@ with st.sidebar:
     for doc in documents:
         name_col, delete_col = st.columns([3, 1], vertical_alignment="center")
         name_col.markdown(f"**{doc['filename']}**  \n{doc['num_pages']} pages · {doc['num_chunks']} chunks")
+        if not doc.get("searchable", True):
+            name_col.caption("⚠️ Indexed with a different embedding model, so it's not searched. "
+                             "Delete it and upload it again.")
         # A popover asks for confirmation, because deleting can't be undone.
         # Empty label + icon keeps the button small enough for the sidebar.
         with delete_col.popover("", icon=":material/delete:", help="Delete this document"):

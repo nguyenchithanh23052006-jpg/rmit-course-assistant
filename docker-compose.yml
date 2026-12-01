@@ -1,6 +1,8 @@
-# Local development stack.
-# Phase 1: only the database runs in Docker; the API runs on your machine
-# (faster reload while developing). Phase 6 adds an "api" service here.
+# Local stack: database + API + Streamlit UI.
+#
+#   docker compose up --build     -> everything, open http://localhost:8501
+#   docker compose up -d db       -> only the database (for development with
+#                                    `uvicorn --reload` and `streamlit run`)
 #
 # Values like ${POSTGRES_USER} are read from the .env file in this folder.
 
@@ -27,6 +29,46 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  api:
+    build:
+      context: .
+      args:
+        # Full image with the local e5 model, so the stack works offline with
+        # EMBEDDING_PROVIDER=local (the default in .env). Set "false" and
+        # EMBEDDING_PROVIDER=gemini to try the slim image that Render uses.
+        LOCAL_EMBEDDINGS: "true"
+    container_name: rmit_api
+    env_file: .env               # GEMINI_API_KEY, CHUNK_SIZE, TOP_K, ...
+    environment:
+      # Overrides the .env value: inside Docker the database host is the
+      # service name "db", not "localhost".
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy   # wait until Postgres accepts connections
+    healthcheck:
+      # The slim image has no curl, so use Python to call /health.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s            # loading the embedding model takes a while
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: rmit_frontend
+    environment:
+      API_URL: http://api:8000     # service name again, not localhost
+    ports:
+      - "8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
 
 volumes:
   pgdata:

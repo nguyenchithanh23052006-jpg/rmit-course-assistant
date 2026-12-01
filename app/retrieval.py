@@ -10,6 +10,8 @@ from dataclasses import dataclass
 import numpy as np
 import psycopg
 
+from app import embeddings
+
 
 @dataclass
 class RetrievedChunk:
@@ -22,13 +24,21 @@ class RetrievedChunk:
 
 
 def search(
-    conn: psycopg.Connection, query_vector: np.ndarray, user_id: int, top_k: int
+    conn: psycopg.Connection,
+    query_vector: np.ndarray,
+    user_id: int,
+    top_k: int,
+    model_id: str | None = None,
 ) -> list[RetrievedChunk]:
     """Return the `top_k` chunks from this user's documents closest to the query.
 
     Args:
         query_vector: normalised embedding of the question (embed_query()).
+        model_id: only search documents embedded with this model; defaults
+            to the active one. Comparing vectors from two different models
+            would give meaningless similarities.
     """
+    model_id = model_id or embeddings.model_id()
     # Why this setting? The HNSW index first finds the nearest chunks of ALL
     # users, THEN the WHERE clause removes other users' chunks, which can
     # leave fewer than k results. "Iterative scan" (pgvector >= 0.8) keeps
@@ -47,10 +57,11 @@ def search(
         FROM chunks c
         JOIN documents d ON d.id = c.document_id
         WHERE d.user_id = %(user_id)s
+          AND d.embedding_model = %(model)s
         ORDER BY c.embedding <=> %(q)s   -- must be exactly this form to use the index
         LIMIT %(k)s
         """,
         # Named placeholders: the vector is used twice, so we name it once.
-        {"q": query_vector, "user_id": user_id, "k": top_k},
+        {"q": query_vector, "user_id": user_id, "k": top_k, "model": model_id},
     ).fetchall()
     return [RetrievedChunk(**row) for row in rows]

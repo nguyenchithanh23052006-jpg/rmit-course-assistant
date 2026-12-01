@@ -10,6 +10,7 @@ connections open and lends them to requests, so each request skips that cost.
 """
 
 from collections.abc import Iterator
+from pathlib import Path
 
 import psycopg
 from pgvector.psycopg import register_vector
@@ -18,6 +19,23 @@ from psycopg_pool import ConnectionPool
 
 # Module-level pool, created once at app startup (see main.py `lifespan`).
 _pool: ConnectionPool | None = None
+
+SCHEMA_FILE = Path(__file__).resolve().parent.parent / "sql" / "schema.sql"
+
+
+def apply_schema(database_url: str, schema_file: Path = SCHEMA_FILE) -> None:
+    """Create the extension, tables and indexes if they don't exist yet.
+
+    Safe to run at every startup because schema.sql is idempotent. This is how
+    a brand-new cloud database (e.g. on Render) gets its tables.
+
+    Uses its own short-lived connection, NOT the pool: the pool registers the
+    `vector` type on each connection, which fails until the extension exists.
+    """
+    with psycopg.connect(database_url) as conn:
+        # With no parameters, psycopg can run a whole file of statements at once.
+        conn.execute(schema_file.read_text(encoding="utf-8"))
+        # Leaving the `with` block commits the transaction.
 
 
 def _configure_connection(conn: psycopg.Connection) -> None:

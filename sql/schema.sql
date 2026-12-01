@@ -1,6 +1,9 @@
 -- RMIT Course Assistant: database schema.
--- Docker runs this file automatically the FIRST time the database volume is created.
--- To re-run it from scratch:  docker compose down -v && docker compose up -d
+-- This file is IDEMPOTENT: running it again changes nothing ("IF NOT EXISTS",
+-- "ON CONFLICT DO NOTHING"). The API runs it at every startup (app/db.py),
+-- which is how the schema gets created on Render. Docker also runs it once
+-- when the local database volume is first created.
+-- To start completely fresh locally:  docker compose down -v && docker compose up -d
 
 -- pgvector adds the `vector` column type and distance operators (<=> etc.).
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -11,7 +14,7 @@ CREATE EXTENSION IF NOT EXISTS vector;
 -- ---------------------------------------------------------------------------
 -- users: we have no login yet; a single demo user is inserted at the bottom.
 -- ---------------------------------------------------------------------------
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
     id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     email       TEXT        NOT NULL UNIQUE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -21,7 +24,7 @@ CREATE TABLE users (
 -- documents: one row per uploaded PDF.
 -- ON DELETE CASCADE: deleting a user deletes their documents automatically.
 -- ---------------------------------------------------------------------------
-CREATE TABLE documents (
+CREATE TABLE IF NOT EXISTS documents (
     id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id      BIGINT      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     filename     TEXT        NOT NULL,
@@ -29,12 +32,21 @@ CREATE TABLE documents (
     uploaded_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Which embedding model produced this document's vectors (added in Phase 6).
+-- Vectors from different models live in different "spaces" and can't be
+-- compared, so search only looks at documents made with the active model.
+-- ADD COLUMN IF NOT EXISTS = a tiny "migration" that is safe to re-run;
+-- the DEFAULT fills in existing rows (all made with the local e5 model).
+ALTER TABLE documents
+    ADD COLUMN IF NOT EXISTS embedding_model TEXT NOT NULL
+    DEFAULT 'local:intfloat/multilingual-e5-small';
+
 -- ---------------------------------------------------------------------------
 -- chunks: small pieces of text from a document, plus their embedding.
 -- vector(384) because multilingual-e5-small outputs 384 numbers per text.
 -- Deleting a document deletes all its chunks (CASCADE).
 -- ---------------------------------------------------------------------------
-CREATE TABLE chunks (
+CREATE TABLE IF NOT EXISTS chunks (
     id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     document_id  BIGINT      NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
     page_number  INT         NOT NULL CHECK (page_number >= 1),  -- 1-based, like a PDF viewer
@@ -49,13 +61,13 @@ CREATE TABLE chunks (
 -- `sources` stores the citations for an assistant answer as JSON, e.g.
 --   [{"filename": "COSC2123_guide.pdf", "page": 4, "chunk_id": 17}]
 -- ---------------------------------------------------------------------------
-CREATE TABLE conversations (
+CREATE TABLE IF NOT EXISTS conversations (
     id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id     BIGINT      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE TABLE messages (
+CREATE TABLE IF NOT EXISTS messages (
     id               BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     conversation_id  BIGINT      NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     role             TEXT        NOT NULL CHECK (role IN ('user', 'assistant')),
@@ -68,7 +80,7 @@ CREATE TABLE messages (
 -- feedback: thumbs up (1) / down (-1) on an assistant message.
 -- UNIQUE(message_id): one rating per answer; clicking again updates it.
 -- ---------------------------------------------------------------------------
-CREATE TABLE feedback (
+CREATE TABLE IF NOT EXISTS feedback (
     id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     message_id  BIGINT      NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
     rating      SMALLINT    NOT NULL CHECK (rating IN (-1, 1)),
@@ -81,18 +93,19 @@ CREATE TABLE feedback (
 -- Postgres does NOT index foreign-key columns automatically, so we add them
 -- for the lookups we do often ("all chunks of document X", etc.).
 -- ---------------------------------------------------------------------------
-CREATE INDEX idx_documents_user_id         ON documents (user_id);
-CREATE INDEX idx_chunks_document_id        ON chunks (document_id);
-CREATE INDEX idx_conversations_user_id     ON conversations (user_id);
-CREATE INDEX idx_messages_conversation_id  ON messages (conversation_id);
+CREATE INDEX IF NOT EXISTS idx_documents_user_id         ON documents (user_id);
+CREATE INDEX IF NOT EXISTS idx_chunks_document_id        ON chunks (document_id);
+CREATE INDEX IF NOT EXISTS idx_conversations_user_id     ON conversations (user_id);
+CREATE INDEX IF NOT EXISTS idx_messages_conversation_id  ON messages (conversation_id);
 
 -- HNSW = approximate nearest-neighbour index. `vector_cosine_ops` means the
 -- index speeds up queries that ORDER BY embedding <=> query_vector
 -- (<=> is pgvector's cosine DISTANCE operator: 0 = same direction).
-CREATE INDEX idx_chunks_embedding_hnsw
+CREATE INDEX IF NOT EXISTS idx_chunks_embedding_hnsw
     ON chunks USING hnsw (embedding vector_cosine_ops);
 
 -- ---------------------------------------------------------------------------
 -- Seed data: one demo user (id = 1) until we add real accounts.
 -- ---------------------------------------------------------------------------
-INSERT INTO users (email) VALUES ('demo@example.com');
+INSERT INTO users (email) VALUES ('demo@example.com')
+    ON CONFLICT (email) DO NOTHING;   -- already there on later runs

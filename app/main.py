@@ -41,10 +41,16 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Code before `yield` runs at startup, code after it runs at shutdown."""
-    db.open_pool(get_settings().database_url)
-    # Load the embedding model now, so the first upload isn't slow
-    # (and a wrong model name fails at startup, not on a user's request).
-    embeddings.get_model()
+    settings = get_settings()
+    db.apply_schema(settings.database_url)  # must run before the pool opens
+    db.open_pool(settings.database_url)
+    # Prepare embeddings now, so the first upload isn't slow and a config
+    # mistake (wrong model name, missing key) fails at startup, not on a
+    # user's request. For "local" this loads the model; for "gemini" it
+    # only creates the API client.
+    embeddings.get_embedder()
+    embeddings.get_tokenizer()
+    logger.info("Embeddings: %s", embeddings.model_id())
     yield
     db.close_pool()
 
@@ -65,13 +71,14 @@ LLM = Annotated[llm.LLMClient, Depends(get_llm_client)]
 
 
 @app.exception_handler(llm.LLMError)
-def handle_llm_error(request: Request, exc: llm.LLMError) -> JSONResponse:
-    """Any LLMError, from any endpoint, becomes a clear 503 response.
+@app.exception_handler(embeddings.EmbeddingError)
+def handle_external_service_error(request: Request, exc: Exception) -> JSONResponse:
+    """LLM or embedding-API failures, from any endpoint, become a clear 503.
 
     503 Service Unavailable = "our side is fine, but a service we depend on
     isn't working right now; try again later".
     """
-    logger.warning("LLM error: %s", exc)
+    logger.warning("External service error: %s", exc)
     return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content={"detail": str(exc)})
 
 
@@ -130,7 +137,8 @@ def list_documents(conn: DbConn) -> list[DocumentOut]:
     rows = conn.execute(
         """
         SELECT d.id, d.filename, d.num_pages, d.uploaded_at,
-               count(c.id) AS num_chunks
+               count(c.id) AS num_chunks,
+               d.embedding_model = %s AS searchable  -- made with the active model?
         FROM documents d
         LEFT JOIN chunks c ON c.document_id = d.id   -- LEFT: keep docs with 0 chunks
         WHERE d.user_id = %s
@@ -139,7 +147,7 @@ def list_documents(conn: DbConn) -> list[DocumentOut]:
         """,
         # %s is a parameter placeholder: psycopg sends the value separately,
         # so it can never be interpreted as SQL (prevents SQL injection).
-        (get_settings().demo_user_id,),
+        (embeddings.model_id(), get_settings().demo_user_id),
     ).fetchall()
     return [DocumentOut(**row) for row in rows]
 

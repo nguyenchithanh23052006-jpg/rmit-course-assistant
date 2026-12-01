@@ -1,4 +1,8 @@
-# Runtime dependencies (what the API needs to run).
+# Core runtime dependencies: everything the API needs when it uses the
+# Gemini embedding API (the deployed setup). No PyTorch here, which keeps
+# the deployed API under Render's 512 MB free-tier memory limit.
+# For the local embedding model, install requirements-local.txt instead.
+
 fastapi>=0.115,<1.0          # web framework
 uvicorn[standard]>=0.30      # ASGI server that runs FastAPI
 python-multipart>=0.0.9      # lets FastAPI receive file uploads (multipart/form-data)
@@ -7,11 +11,13 @@ psycopg-pool>=3.2,<4         # connection pool for psycopg
 pgvector>=0.3                # teaches psycopg to send/receive the `vector` type
 pydantic-settings>=2.4,<3    # reads config from environment / .env
 
-# Phase 2: PDF + embeddings
+# PDF + chunking
 pypdf[crypto]>=5.0           # PDF text extraction; [crypto] opens "permission-locked" PDFs
-sentence-transformers>=3.0   # runs the embedding model (pulls in PyTorch)
+sentencepiece>=0.2.1         # e5's tokenizer, used to count tokens when chunking
+protobuf>=4                  # sentencepiece needs it to return token positions
+huggingface_hub>=0.23        # downloads the tokenizer file
 numpy>=1.26
 
-# Phase 3: LLM
+# LLM + Gemini embeddings
 google-genai>=1.0            # official Google Gemini SDK
 httpx>=0.27                  # HTTP client (used for Ollama)

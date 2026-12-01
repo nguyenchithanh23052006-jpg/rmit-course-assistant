@@ -1,0 +1,5 @@
+# Core dependencies + the LOCAL embedding model (EMBEDDING_PROVIDER=local).
+# Pulls in PyTorch (~1 GB RAM at runtime), so it's used for development,
+# evaluation and local Docker, not for the Render free tier.
+-r requirements.txt
+sentence-transformers>=3.0   # runs multilingual-e5-small on your own CPU

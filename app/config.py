@@ -26,7 +26,16 @@ class Settings(BaseSettings):
     demo_user_id: int = 1
 
     # --- Embeddings ---
-    embedding_model: str = "intfloat/multilingual-e5-small"
+    # "local": run multilingual-e5-small on this machine (needs PyTorch, ~1 GB RAM).
+    # "gemini": call Google's embedding API (tiny memory use; for Render free tier).
+    # Vectors from different models can't be compared: documents indexed with
+    # one provider are only searched while that same provider is active.
+    embedding_provider: Literal["local", "gemini"] = "local"
+    embedding_model: str = "intfloat/multilingual-e5-small"   # used when provider=local
+    gemini_embedding_model: str = "gemini-embedding-001"      # used when provider=gemini
+    # Tokenizer used to COUNT tokens when chunking (both providers), so chunk
+    # sizes mean the same thing whichever embedding model is used.
+    tokenizer_model: str = "intfloat/multilingual-e5-small"
 
     # --- Chunking (measured in model tokens, not characters) ---
     # Max 500: the model reads at most 512 tokens, and we need a few for the

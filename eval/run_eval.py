@@ -268,7 +268,7 @@ def main() -> None:
 
                 row = {
                     "run_id": run_id,
-                    "embedding_model": settings.embedding_model,
+                    "embedding_model": embeddings.model_id(),
                     "llm": llm_name if llm else "",
                     "chunk_size": chunk_size,
                     "overlap": overlap,

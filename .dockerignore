@@ -1,0 +1,13 @@
+# Files Docker should NOT send into the build. Smaller, faster builds, and
+# secrets like .env can never end up inside an image.
+.env
+.git/
+.venv/
+.claude/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+tests/
+eval/
+*.md
+.DS_Store

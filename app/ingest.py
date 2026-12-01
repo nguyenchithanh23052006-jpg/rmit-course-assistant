@@ -162,11 +162,11 @@ def save_document(
     """
     doc = conn.execute(
         """
-        INSERT INTO documents (user_id, filename, num_pages)
-        VALUES (%s, %s, %s)
+        INSERT INTO documents (user_id, filename, num_pages, embedding_model)
+        VALUES (%s, %s, %s, %s)
         RETURNING id, filename, num_pages, uploaded_at
         """,
-        (user_id, filename, num_pages),
+        (user_id, filename, num_pages, embeddings.model_id()),
     ).fetchone()
 
     with conn.cursor() as cur:
@@ -181,7 +181,7 @@ def save_document(
                 for c, vector in zip(chunks, vectors)
             ],
         )
-    return {**doc, "num_chunks": len(chunks)}
+    return {**doc, "num_chunks": len(chunks), "searchable": True}
 
 
 # -------------------------------------------------------------------- pipeline

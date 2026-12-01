@@ -22,6 +22,9 @@ class DocumentOut(BaseModel):
     filename: str
     num_pages: int
     num_chunks: int
+    # False = indexed with a different embedding model than the active one,
+    # so it's skipped by search until it's uploaded again.
+    searchable: bool
     uploaded_at: datetime
 
 
