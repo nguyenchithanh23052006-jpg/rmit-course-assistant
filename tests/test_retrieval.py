@@ -60,3 +60,24 @@ def test_documents_from_another_embedding_model_are_skipped(db_conn, make_user) 
 
 def test_no_documents_returns_empty_list(db_conn, make_user) -> None:
     assert search(db_conn, unit_vector(1), make_user(), top_k=5) == []
+
+
+# ---------------------------------------------------------------- interleave
+def _chunk(chunk_id: int):
+    from app.retrieval import RetrievedChunk
+    return RetrievedChunk(chunk_id=chunk_id, document_id=1, filename="f.pdf",
+                          page_number=chunk_id, content="", similarity=0.5)
+
+
+def test_interleave_takes_turns_and_skips_duplicates() -> None:
+    from app.retrieval import interleave
+    original = [_chunk(1), _chunk(2), _chunk(3)]
+    translated = [_chunk(7), _chunk(1), _chunk(8)]
+    merged = interleave([original, translated], top_k=4)
+    assert [c.chunk_id for c in merged] == [1, 7, 2, 3]  # 1 appears once
+
+
+def test_interleave_single_list_is_unchanged() -> None:
+    from app.retrieval import interleave
+    results = [_chunk(i) for i in range(6)]
+    assert interleave([results], top_k=5) == results[:5]

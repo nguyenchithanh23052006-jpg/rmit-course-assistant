@@ -1,6 +1,6 @@
 # RMIT Course Assistant
 
-A bilingual (English / Vietnamese) **RAG chatbot** for course documents. Upload course guides,
+A **RAG chatbot** for course documents. Upload course guides,
 lecture slides or policies as PDFs and ask questions. The bot answers **only from your
 documents**, cites the **file and page** for every claim (`[COSC2123_guide.pdf, p.4]`), and says
 so when the answer isn't in the documents instead of guessing.
@@ -17,8 +17,8 @@ Built with FastAPI, PostgreSQL + pgvector, multilingual embeddings, Google Gemin
   oversized or non-PDF files.
 - **Grounded answers with citations:** top-k vector search in SQL, a strict prompt, and
   citations checked against the retrieved chunks (made-up citations are dropped).
-- **English and Vietnamese:** questions and documents in either language, including across
-  languages.
+- **English answers, multilingual documents:** the bot always answers in English, and it also
+  understands Vietnamese documents and questions (multilingual embeddings).
 - **Chat history and feedback:** conversations are saved, with 👍/👎 on every answer.
 - **Stats:** document count, questions asked, % positive feedback, all computed in SQL.
 - **Evaluation harness:** hit-rate@k, MRR, LLM-as-judge accuracy and refusal accuracy across
@@ -48,7 +48,8 @@ flowchart LR
     API --> DB
 ```
 
-**How a question is answered:**
+**How a question is answered** (follow-ups and non-English questions are first rewritten
+into a standalone English question, and both versions are searched):
 
 ```mermaid
 sequenceDiagram
@@ -105,7 +106,7 @@ pip install -r requirements-dev.txt -r frontend/requirements.txt
 docker compose up -d db                       # only the database
 uvicorn app.main:app --reload                 # API on :8000
 streamlit run frontend/streamlit_app.py       # UI on :8501
-pytest                                         # 60 tests; DB tests skip if the DB isn't running
+pytest                                         # 82 tests; DB tests skip if the DB isn't running
 ```
 
 | Requirements file | Contents |
@@ -149,8 +150,36 @@ python -c "from google import genai; from app.config import Settings; c = genai.
 | `POST` | `/chat` | `{question, conversation_id?}` → answer + sources |
 | `GET` | `/conversations` | Chat history list |
 | `GET` | `/conversations/{id}` | Messages with sources and feedback |
+| `DELETE` | `/conversations/{id}` | Delete a conversation (its messages and feedback cascade) |
 | `POST` | `/feedback` | `{message_id, rating: 1 \| -1, comment?}` (upsert) |
-| `GET` | `/stats` | Documents, questions asked, % positive feedback |
+| `DELETE` | `/feedback/{message_id}` | Remove a rating (thumb un-clicked) |
+| `GET` | `/stats` | Documents, questions asked, % positive feedback (current user) |
+
+## QA tester (end-to-end)
+
+`pytest` checks the code piece by piece with fakes. [qa/run.py](qa/run.py) checks the
+**running** system like a user would, over HTTP with the real LLM, plus the Streamlit UI via
+Streamlit's `AppTest`. It writes a Markdown bug report to `qa/reports/`.
+
+```bash
+docker compose up -d
+python -m qa.run              # 35 checks (~12 Gemini calls)
+python -m qa.run --skip-llm   # only the free checks
+```
+
+It uploads its own fictional PDF and deletes everything it created afterwards. Checks cover
+upload validation (fake, empty, scanned, password-protected, oversized, duplicate files and
+unsafe filenames), question validation, answer quality (facts, page citations, English
+answers to Vietnamese questions, refusals, prompt injection in questions *and* documents,
+follow-ups), feedback, stats and the UI.
+
+**Bugs found by testing and fixed** (together with an exploratory AI tester run):
+whitespace-only and NUL-character questions reaching the LLM (the second crashed with a 500);
+duplicate uploads polluting search; a filename containing `"` faking page numbers in the
+prompt; `[ ]` in filenames breaking citations; follow-up questions ("tell me more about that")
+ignoring the conversation; Vietnamese questions missing English pages; upload errors vanishing
+in the UI; un-clicking a thumb not removing the rating; `rating: true` accepted; stats counting
+every user.
 
 ## Evaluation
 
@@ -247,13 +276,15 @@ about a minute); the free database expires after 30 days.
 
 - **No authentication:** everyone acts as one demo user, and the public API can upload,
   delete and use the Gemini quota. Next step: login and per-user API keys.
-- **Cross-language retrieval** (see Evaluation). Ideas: translate the question and search
-  both versions, hybrid keyword + vector search, or a larger model such as e5-base or bge-m3.
+- **Cross-language retrieval** (see Evaluation) is mitigated by searching with an English
+  rewrite of non-English questions (one extra LLM call). Hybrid keyword + vector search or a
+  larger embedding model could improve it further.
 - **Gemini embeddings aren't evaluated yet.** Run
   `EMBEDDING_PROVIDER=gemini python -m eval.run_eval` to compare them with e5.
 - **Scanned PDFs** are rejected (no OCR).
 - **Ingestion is synchronous:** large PDFs block the request. A background queue would fix it.
-- **Follow-up questions** are searched on their own, without the conversation history.
+- **Multi-part questions** ("credit points *and* coordinator?") can be answered only in part
+  when the second fact isn't in the top-k chunks.
 
 ## Project structure
 
@@ -271,6 +302,7 @@ app/
   chat.py         RAG pipeline, history, feedback
 frontend/         Streamlit UI (+ its own Dockerfile and requirements)
 eval/             sample PDF, questions.json, run_eval.py, results.csv
+qa/run.py         end-to-end QA tester for the running app
 sql/schema.sql    idempotent schema (pgvector + HNSW index)
 tests/            pytest: chunking, retrieval, prompts, API, eval, schema
 Dockerfile        API image (LOCAL_EMBEDDINGS build arg)

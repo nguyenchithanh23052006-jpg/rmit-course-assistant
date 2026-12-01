@@ -5,6 +5,11 @@
 [client]
 toolbarMode = "minimal"        # hide the developer menu / "Deploy" button
 
+[server]
+# Same limit as the API's MAX_UPLOAD_MB, so the uploader says "20MB per file"
+# and rejects big files BEFORE uploading them (it used to say 200MB).
+maxUploadSize = 20
+
 [theme]
 # Be Vietnam Pro is designed for Vietnamese diacritics (ộ, ữ, ế…).
 # If Google Fonts can't load (offline), the browser falls back to sans-serif.

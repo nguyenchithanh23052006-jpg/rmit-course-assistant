@@ -5,10 +5,12 @@ are easy to unit-test, plus one function (`ingest_pdf`) that wires them
 together and writes to the database.
 """
 
+import hashlib
 import io
 import logging
 import re
 import unicodedata
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -28,6 +30,39 @@ TokenSpans = Callable[[str], list[tuple[int, int]]]
 
 class IngestError(Exception):
     """A problem with the uploaded file that the user should be told about."""
+
+
+class DuplicateDocument(IngestError):
+    """The user already uploaded this exact file."""
+
+
+# Letters/digits of any language (\w), spaces and . , ( ) - are kept.
+_UNSAFE_FILENAME_CHARS = re.compile(r"[^\w\s.,()\-]")
+
+
+def safe_filename(raw: str, max_stem: int = 100) -> str:
+    """Turn a client-supplied filename into a safe, readable one.
+
+    Filenames end up in the prompt, in citations and in the UI, so the QA
+    tester found that weird names caused real bugs: a `"` faked the page
+    number in the prompt, `[ ]` broke citation parsing, `..\\..\\x.pdf`
+    kept its Windows path, and a 300-character name filled the sidebar.
+
+        "../../a/My Guide [v2].pdf"  ->  "My Guide -v2-.pdf"
+        'lab" page="99">.pdf'        ->  "lab- page--99--.pdf"
+        ".pdf"                       ->  "document.pdf"
+    """
+    # Browsers send some characters percent-encoded (a quote arrives as %22).
+    name = urllib.parse.unquote(raw)
+    name = name.replace("\\", "/").rsplit("/", 1)[-1]    # drop any folder path
+    name = unicodedata.normalize("NFC", name)
+    name = "".join(ch for ch in name if ch.isprintable())  # no control chars
+    stem, dot, extension = name.rpartition(".")
+    if not dot:
+        stem, extension = name, ""
+    stem = _UNSAFE_FILENAME_CHARS.sub("-", stem)
+    stem = re.sub(r"\s+", " ", stem).strip(" .-") or "document"
+    return f"{stem[:max_stem].rstrip()}.{extension.lower() or 'pdf'}"
 
 
 @dataclass
@@ -154,20 +189,26 @@ def save_document(
     num_pages: int,
     chunks: list[Chunk],
     vectors: np.ndarray,
+    content_hash: str | None = None,
 ) -> dict:
     """Insert the document row and all its chunks. Returns the document row.
 
     Runs inside the request's transaction (see db.get_db), so if any INSERT
     fails, nothing is saved: no half-ingested documents.
     """
-    doc = conn.execute(
-        """
-        INSERT INTO documents (user_id, filename, num_pages, embedding_model)
-        VALUES (%s, %s, %s, %s)
-        RETURNING id, filename, num_pages, uploaded_at
-        """,
-        (user_id, filename, num_pages, embeddings.model_id()),
-    ).fetchone()
+    try:
+        doc = conn.execute(
+            """
+            INSERT INTO documents (user_id, filename, num_pages, embedding_model, content_hash)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING id, filename, num_pages, uploaded_at
+            """,
+            (user_id, filename, num_pages, embeddings.model_id(), content_hash),
+        ).fetchone()
+    except psycopg.errors.UniqueViolation as exc:
+        # Two uploads of the same file at the same moment: the unique index
+        # catches the one that the check in ingest_pdf() couldn't see yet.
+        raise DuplicateDocument("This file has already been uploaded.") from exc
 
     with conn.cursor() as cur:
         # executemany sends all rows efficiently in one round of work.
@@ -198,6 +239,15 @@ def ingest_pdf(
     chunk_size/overlap are parameters (not read from settings here) so the
     evaluation scripts in Phase 5 can try different values.
     """
+    # Refuse the exact same file twice (checked before the slow embedding step).
+    content_hash = hashlib.sha256(data).hexdigest()
+    existing = conn.execute(
+        "SELECT filename FROM documents WHERE user_id = %s AND content_hash = %s",
+        (user_id, content_hash),
+    ).fetchone()
+    if existing:
+        raise DuplicateDocument(f"This file has already been uploaded as {existing['filename']}.")
+
     pages = extract_pages(data)
     chunks = split_pages_into_chunks(pages, chunk_size, overlap, embeddings.token_spans)
 
@@ -205,6 +255,6 @@ def ingest_pdf(
     # don't want to hold a transaction open while it runs.
     vectors = embeddings.embed_passages([c.content for c in chunks])
 
-    doc = save_document(conn, user_id, filename, len(pages), chunks, vectors)
+    doc = save_document(conn, user_id, filename, len(pages), chunks, vectors, content_hash)
     logger.info("Ingested %s: %d pages, %d chunks", filename, len(pages), len(chunks))
     return doc

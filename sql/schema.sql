@@ -41,6 +41,13 @@ ALTER TABLE documents
     ADD COLUMN IF NOT EXISTS embedding_model TEXT NOT NULL
     DEFAULT 'local:intfloat/multilingual-e5-small';
 
+-- SHA-256 "fingerprint" of the uploaded file, to refuse uploading the exact
+-- same file twice (its chunks would otherwise appear twice in every search).
+-- Older rows have NULL; the index only covers rows that have a hash.
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_hash TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_documents_user_hash
+    ON documents (user_id, content_hash) WHERE content_hash IS NOT NULL;
+
 -- ---------------------------------------------------------------------------
 -- chunks: small pieces of text from a document, plus their embedding.
 -- vector(384) because multilingual-e5-small outputs 384 numbers per text.

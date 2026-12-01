@@ -12,7 +12,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from app import embeddings, prompts, retrieval
-from app.llm import LLMClient
+from app.llm import LLMClient, LLMError
 from app.models import Source
 
 
@@ -36,25 +36,92 @@ class Answer:
 
 
 def generate_answer(
-    conn: psycopg.Connection, llm: LLMClient, question: str, user_id: int, top_k: int
+    conn: psycopg.Connection,
+    llm: LLMClient,
+    question: str,
+    user_id: int,
+    top_k: int,
+    history: list[dict] | None = None,
 ) -> Answer:
-    """Answer one question from the user's documents (no database writes)."""
-    # 1. Retrieve: embed the question, find the closest chunks with SQL.
-    query_vector = embeddings.embed_query(question)
-    chunks = retrieval.search(conn, query_vector, user_id, top_k)
+    """Answer one question from the user's documents (no database writes).
+
+    Args:
+        history: earlier messages of the conversation ({"role", "content"}),
+            oldest first, so follow-ups like "tell me more about that" work.
+    """
+    # 0. Rewrite: a follow-up ("what about the second one?") or a non-English
+    #    question becomes a standalone English question (one small LLM call).
+    standalone = None
+    if history or looks_non_english(question):
+        standalone = rewrite_question(llm, question, history or [])
+        if standalone and standalone.lower() == question.lower():
+            standalone = None
+
+    # 1. Retrieve: search with the original AND the rewritten question, then
+    #    merge the two result lists by taking turns.
+    queries = [question] + ([standalone] if standalone else [])
+    result_lists = [
+        retrieval.search(conn, embeddings.embed_query(q), user_id, top_k) for q in queries
+    ]
+    chunks = retrieval.interleave(result_lists, top_k)
 
     # No documents at all: answer directly, don't spend an LLM call.
     if not chunks:
         return Answer(text=prompts.NO_DOCUMENTS, sources=[], retrieved=[])
 
     # 2. Augment: put the chunks into the prompt.
-    user_prompt = prompts.build_user_prompt(question, chunks)
+    user_prompt = prompts.build_user_prompt(standalone or question, chunks,
+                                            original=question if standalone else None)
 
     # 3. Generate: the LLM writes an answer with [file, p.X] citations.
     text = llm.generate(prompts.SYSTEM_PROMPT, user_prompt)
 
     sources = prompts.extract_cited_sources(text, chunks)
     return Answer(text=text, sources=sources, retrieved=chunks)
+
+
+# ------------------------------------------- follow-ups and other languages
+# Why rewrite? Retrieval only sees the text it is given:
+# - "Tell me more about that." contains no keywords, so nothing relevant is
+#   found (bug found by the QA tester agent).
+# - The embedding model ranks pages in the SAME language as the question
+#   higher: in eval/, a Vietnamese question about an English page was almost
+#   never ranked first (hit@1 = 0.10).
+# A standalone English version of the question fixes both.
+def looks_non_english(text: str) -> bool:
+    """True if the text contains letters outside plain ASCII (e.g. "ộ", "ữ").
+
+    A cheap check with no extra API call. An English question with an
+    accented name ("café") just costs one unnecessary rewrite.
+    """
+    return any(ch.isalpha() and not ch.isascii() for ch in text)
+
+
+def rewrite_question(llm: LLMClient, question: str, history: list[dict]) -> str | None:
+    """Ask the LLM for a standalone English version of the question.
+
+    Returns None if that fails: not fatal, we still search with the original.
+    """
+    try:
+        return llm.generate(
+            prompts.REWRITE_SYSTEM_PROMPT, prompts.build_rewrite_prompt(question, history)
+        ).strip() or None
+    except LLMError:
+        return None
+
+
+def recent_history(conn: psycopg.Connection, conversation_id: int, limit: int = 4) -> list[dict]:
+    """The last `limit` messages of a conversation, oldest first."""
+    rows = conn.execute(
+        """
+        SELECT role, content FROM messages
+        WHERE conversation_id = %s
+        ORDER BY id DESC
+        LIMIT %s
+        """,
+        (conversation_id, limit),
+    ).fetchall()
+    return list(reversed(rows))  # DESC + LIMIT gets the newest; flip to oldest-first
 
 
 def check_conversation(conn: psycopg.Connection, conversation_id: int, user_id: int) -> None:
@@ -188,3 +255,23 @@ def save_feedback(
         """,
         (message_id, rating, comment),
     )
+
+
+def delete_feedback(conn: psycopg.Connection, message_id: int, user_id: int) -> bool:
+    """Remove the rating on a message (the user un-clicked the thumb).
+
+    Returns False if there was no rating on that message for this user.
+    """
+    row = conn.execute(
+        """
+        DELETE FROM feedback f
+        USING messages m, conversations c          -- Postgres' way to JOIN in a DELETE
+        WHERE f.message_id = %s
+          AND m.id = f.message_id
+          AND c.id = m.conversation_id
+          AND c.user_id = %s
+        RETURNING f.id
+        """,
+        (message_id, user_id),
+    ).fetchone()
+    return row is not None

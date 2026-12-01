@@ -13,7 +13,6 @@ Status:
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Annotated
 
 import psycopg
@@ -101,10 +100,11 @@ def upload_document(conn: DbConn, file: UploadFile) -> DocumentOut:
     """Upload a PDF: extract text per page, chunk, embed, and store it."""
     settings = get_settings()
 
-    # Keep only the name ("../../x.pdf" -> "x.pdf"); never trust client paths.
-    filename = Path(file.filename or "upload.pdf").name
-    if not filename.lower().endswith(".pdf"):
+    raw_name = file.filename or "upload.pdf"
+    if not raw_name.lower().endswith(".pdf"):
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Only .pdf files are accepted.")
+    # Never trust client filenames: drop paths and odd characters (see safe_filename).
+    filename = ingest.safe_filename(raw_name)
 
     # Read at most limit+1 bytes: if we got more than the limit, it's too big.
     # (Reading the whole file first could use unlimited memory.)
@@ -125,6 +125,9 @@ def upload_document(conn: DbConn, file: UploadFile) -> DocumentOut:
             chunk_size=settings.chunk_size,
             overlap=settings.chunk_overlap,
         )
+    except ingest.DuplicateDocument as exc:
+        # 409 Conflict = "this clashes with something that already exists".
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except ingest.IngestError as exc:
         # 422 = "I understood the request, but this file can't be processed."
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
@@ -184,8 +187,12 @@ def chat(request: ChatRequest, conn: DbConn, llm_client: LLM) -> ChatResponse:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found.")
 
     # 2. Retrieve + generate (may raise LLMError -> 503 via the handler above).
+    history = (
+        chat_service.recent_history(conn, request.conversation_id)
+        if request.conversation_id is not None else []
+    )
     answer = chat_service.generate_answer(
-        conn, llm_client, request.question, user_id, settings.top_k
+        conn, llm_client, request.question, user_id, settings.top_k, history
     )
 
     # 3. Save the question and the answer.
@@ -221,6 +228,17 @@ def get_conversation(conn: DbConn, conversation_id: int) -> ConversationOut:
     return ConversationOut.model_validate(data)
 
 
+@app.delete("/conversations/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_conversation(conn: DbConn, conversation_id: int) -> None:
+    """Delete a conversation; ON DELETE CASCADE removes its messages and feedback."""
+    deleted = conn.execute(
+        "DELETE FROM conversations WHERE id = %s AND user_id = %s RETURNING id",
+        (conversation_id, get_settings().demo_user_id),
+    ).fetchone()
+    if deleted is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found.")
+
+
 # ---------------------------------------------------------------- Feedback
 @app.post("/feedback", status_code=status.HTTP_204_NO_CONTENT)
 def give_feedback(conn: DbConn, request: FeedbackRequest) -> None:
@@ -237,19 +255,32 @@ def give_feedback(conn: DbConn, request: FeedbackRequest) -> None:
         )
 
 
+@app.delete("/feedback/{message_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_feedback(conn: DbConn, message_id: int) -> None:
+    """Remove the rating on an answer (the user clicked the same thumb again)."""
+    if not chat_service.delete_feedback(conn, message_id, get_settings().demo_user_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No feedback on this message.")
+
+
 # ---------------------------------------------------------------- Stats
 @app.get("/stats", response_model=StatsResponse)
 def stats(conn: DbConn) -> StatsResponse:
-    """Usage numbers computed with plain SQL aggregates."""
+    """Usage numbers for the current user, computed with plain SQL aggregates."""
     row = conn.execute(
         """
         SELECT
-            (SELECT count(*) FROM documents)                     AS num_documents,
-            (SELECT count(*) FROM messages WHERE role = 'user')  AS questions_asked,
+            (SELECT count(*) FROM documents WHERE user_id = %(user)s) AS num_documents,
+            (SELECT count(*)
+             FROM messages m JOIN conversations c ON c.id = m.conversation_id
+             WHERE c.user_id = %(user)s AND m.role = 'user')      AS questions_asked,
             -- (rating = 1)::int turns true/false into 1/0, so AVG = share of thumbs-up.
             -- AVG over zero rows is NULL, which becomes None in Python.
-            (SELECT round(100.0 * avg((rating = 1)::int), 1)
-             FROM feedback)                                      AS positive_feedback_pct
-        """
+            (SELECT round(100.0 * avg((f.rating = 1)::int), 1)
+             FROM feedback f
+             JOIN messages m ON m.id = f.message_id
+             JOIN conversations c ON c.id = m.conversation_id
+             WHERE c.user_id = %(user)s)                          AS positive_feedback_pct
+        """,
+        {"user": get_settings().demo_user_id},
     ).fetchone()
     return StatsResponse(**row)

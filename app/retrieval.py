@@ -65,3 +65,21 @@ def search(
         {"q": query_vector, "user_id": user_id, "k": top_k, "model": model_id},
     ).fetchall()
     return [RetrievedChunk(**row) for row in rows]
+
+
+def interleave(result_lists: list[list[RetrievedChunk]], top_k: int) -> list[RetrievedChunk]:
+    """Merge several ranked lists by taking turns: 1st of each, then 2nd of each...
+
+    Used when one question is searched twice (original + English translation).
+    Taking turns guarantees each search contributes its best results, even if
+    one of them has higher similarity numbers overall (scores from different
+    queries aren't directly comparable). Duplicates are kept only once.
+    """
+    merged: list[RetrievedChunk] = []
+    seen: set[int] = set()
+    for rank in range(max((len(r) for r in result_lists), default=0)):
+        for results in result_lists:
+            if rank < len(results) and results[rank].chunk_id not in seen:
+                seen.add(results[rank].chunk_id)
+                merged.append(results[rank])
+    return merged[:top_k]

@@ -8,7 +8,7 @@ the interactive docs at /docs.
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 
 class HealthResponse(BaseModel):
@@ -38,9 +38,27 @@ class Source(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    # Strip spaces/newlines from both ends BEFORE validating, so a question of
+    # only whitespace becomes "" and fails min_length (found by the QA tester:
+    # "   " used to reach the LLM).
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     question: str = Field(min_length=1, max_length=2000)
     # None = start a new conversation.
     conversation_id: int | None = None
+
+    @field_validator("question", mode="before")
+    @classmethod
+    def drop_control_characters(cls, value: object) -> object:
+        """Remove invisible control characters (keep newlines and tabs).
+
+        A NUL character (\\x00) used to pass validation, reach the LLM, then
+        crash with a 500 when Postgres refused to store it (QA finding).
+        mode="before" runs this BEFORE stripping and the length check.
+        """
+        if isinstance(value, str):
+            return "".join(ch for ch in value if ch.isprintable() or ch in "\n\t")
+        return value
 
 
 class ChatResponse(BaseModel):
@@ -76,8 +94,18 @@ class ConversationSummary(BaseModel):
 # ---------- Feedback ----------
 class FeedbackRequest(BaseModel):
     message_id: int
-    rating: Literal[-1, 1]  # mirrors the CHECK constraint in the database
+    # StrictInt: by default Pydantic "helpfully" turns true -> 1 and 1.0 -> 1
+    # (even Literal[-1, 1] accepts them, because True == 1 in Python).
+    # StrictInt only accepts real integers (QA finding).
+    rating: StrictInt
     comment: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("rating")
+    @classmethod
+    def thumbs_up_or_down(cls, value: int) -> int:
+        if value not in (-1, 1):  # mirrors the CHECK constraint in the database
+            raise ValueError("rating must be 1 (thumbs up) or -1 (thumbs down)")
+        return value
 
 
 # ---------- Stats ----------

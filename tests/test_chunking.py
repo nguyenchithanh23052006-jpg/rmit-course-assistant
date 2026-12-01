@@ -12,6 +12,7 @@ import pytest
 from pypdf import PdfWriter
 
 from app.ingest import (
+    safe_filename,
     IngestError,
     Page,
     chunk_text,
@@ -114,3 +115,20 @@ def test_pdf_without_text_is_rejected_as_scanned() -> None:
 
     with pytest.raises(IngestError, match="scanned"):
         extract_pages(buffer.getvalue())
+
+
+# ------------------------------------------------------------ safe_filename
+@pytest.mark.parametrize("raw, expected", [
+    ("guide.pdf", "guide.pdf"),
+    ("../../a/My Guide [v2].pdf", "My Guide -v2.pdf"),
+    ("..\\..\\win\\x.pdf", "x.pdf"),
+    ("<script>alert(1)</script>.pdf", "script.pdf"),
+    (".pdf", "document.pdf"),
+    ("Hướng dẫn môn học.PDF", "Hướng dẫn môn học.pdf"),
+])
+def test_safe_filename(raw: str, expected: str) -> None:
+    assert safe_filename(raw) == expected
+
+
+def test_safe_filename_limits_length() -> None:
+    assert len(safe_filename("a" * 300 + ".pdf")) == 104  # 100 + ".pdf"
