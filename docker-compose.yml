@@ -1,0 +1,32 @@
+# Local development stack.
+# Phase 1: only the database runs in Docker; the API runs on your machine
+# (faster reload while developing). Phase 6 adds an "api" service here.
+#
+# Values like ${POSTGRES_USER} are read from the .env file in this folder.
+
+services:
+  db:
+    # Official Postgres 16 image with the pgvector extension pre-installed.
+    image: pgvector/pgvector:pg16
+    container_name: rmit_db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      # host_port:container_port. Change POSTGRES_PORT in .env if 5432 is taken.
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # Named volume so data survives `docker compose down` (but not `down -v`).
+      - pgdata:/var/lib/postgresql/data
+      # Any .sql file in this folder runs ONCE, when the volume is first created.
+      - ./sql/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      # `$$` escapes `$` so the variable is expanded inside the container.
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

@@ -1,0 +1,7 @@
+# Phase 1 dependencies. We'll add pypdf, sentence-transformers, pgvector,
+# google-genai, streamlit and pytest in later phases.
+fastapi>=0.115,<1.0          # web framework
+uvicorn[standard]>=0.30      # ASGI server that runs FastAPI
+psycopg[binary]>=3.2,<4      # PostgreSQL driver (psycopg 3)
+psycopg-pool>=3.2,<4         # connection pool for psycopg
+pydantic-settings>=2.4,<3    # reads config from environment / .env

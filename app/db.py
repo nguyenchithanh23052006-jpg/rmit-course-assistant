@@ -1,0 +1,60 @@
+"""Database access: a psycopg 3 connection pool and a FastAPI dependency.
+
+Why raw SQL instead of an ORM (like SQLAlchemy)?
+- You already know SQL, and the interesting parts of this project
+  (vector search, stats) are SQL queries anyway.
+- Less "magic": every query that runs is written in our code.
+
+Why a pool? Opening a Postgres connection takes ~10-50 ms. A pool keeps a few
+connections open and lends them to requests, so each request skips that cost.
+"""
+
+from collections.abc import Iterator
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+# Module-level pool, created once at app startup (see main.py `lifespan`).
+_pool: ConnectionPool | None = None
+
+
+def open_pool(database_url: str) -> None:
+    """Create the connection pool and wait until the database is reachable.
+
+    Raises:
+        psycopg_pool.PoolTimeout: if no connection can be made within 10 s
+            (e.g. the Docker container is not running).
+    """
+    global _pool
+    _pool = ConnectionPool(
+        conninfo=database_url,
+        min_size=1,
+        max_size=5,
+        # dict_row: rows come back as {"id": 1, "filename": ...} instead of tuples.
+        kwargs={"row_factory": dict_row},
+        open=True,
+    )
+    _pool.wait(timeout=10)  # fail fast at startup instead of on the first request
+
+
+def close_pool() -> None:
+    """Close all pooled connections (called on app shutdown)."""
+    global _pool
+    if _pool is not None:
+        _pool.close()
+        _pool = None
+
+
+def get_db() -> Iterator[psycopg.Connection]:
+    """FastAPI dependency: lend one connection for the duration of a request.
+
+    `pool.connection()` is a context manager that:
+    - COMMITs if the request handler finishes normally,
+    - ROLLBACKs if it raises an exception,
+    - then returns the connection to the pool.
+    """
+    if _pool is None:
+        raise RuntimeError("Database pool is not open. Did the app start correctly?")
+    with _pool.connection() as conn:
+        yield conn
